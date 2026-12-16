@@ -1,0 +1,26 @@
+Move BBM GPR7 from the AP non-secure agent to the M7 agent, so PX4 on
+the M7 can use it as battery-backed storage through SCMI BBM_GPR_SET /
+BBM_GPR_GET. Linux loses access to GPR7 (no in-kernel user). GPR0-3
+stay with the SM reset record, GPR4-6 stay with AP-NS.
+
+Upstream-Status: Inappropriate [board-specific configuration]
+
+diff --git a/configs/mr-navq95b.cfg b/configs/mr-navq95b.cfg
+--- a/configs/mr-navq95b.cfg
++++ b/configs/mr-navq95b.cfg
+@@ -473,6 +473,7 @@
+ GPIO1               ACCESS
+ GPIO2               ACCESS
+ GPIO5               ACCESS
++GPR7                OWNER # PX4 persistent storage
+ GPC                 ACCESS
+ I3C1                OWNER
+ IOMUXC              ACCESS
+@@ -847,7 +848,6 @@
+ GPR4                OWNER, test
+ GPR5                OWNER
+ GPR6                OWNER
+-GPR7                OWNER
+ GPU_NPROT           OWNER, test
+ GPU_PROT            OWNER, test
+ I3C2                OWNER # P3H2840 IOEXP

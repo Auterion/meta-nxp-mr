@@ -1,0 +1,133 @@
+Reset lockout for the M7 (LM1) through BBNSM GPR7.
+
+PX4 writes 0x0000000A to GPR7 while it must not be reset (armed, param
+save) and 0 otherwise. LMM_SystemLmReset() and LMM_SystemLmShutdown()
+refuse a reset/shutdown of LM1 with SM_ERR_BUSY (Linux: -EBUSY) while
+GPR7 holds that value. This covers LMM_RESET / LMM_SHUTDOWN from Linux
+(m7-restart, remoteproc stop) and group shutdown/reset.
+
+Always allowed:
+- requests from the SM itself (lmId 0): M7 watchdog, lockup and reset
+  faults, SM monitor, so a hung PX4 still recovers
+- requests from LM1 itself (PX4 rebooting itself)
+Full SoC reset (LMM_SystemReset) is not gated.
+
+For GDB: break on LM_LockoutHit, r0 = target LM, r1 = GPR7. The last
+value read and its status are kept in s_lmLockoutGpr /
+s_lmLockoutGprStatus.
+
+Upstream-Status: Inappropriate [board-specific]
+
+diff --git a/sm/lmm/lmm_sys.c b/sm/lmm/lmm_sys.c
+index d4b91f2..922156f 100644
+--- a/sm/lmm/lmm_sys.c
++++ b/sm/lmm/lmm_sys.c
+@@ -45,6 +45,12 @@
+ 
+ /* Local defines */
+ 
++/* Reset lockout: PX4 writes LMM_LOCKOUT_MAGIC to GPR7 while it must not be */
++/* reset or shut down by another LM (armed, param save)                     */
++#define LMM_LOCKOUT_LM     1U
++#define LMM_LOCKOUT_GPR    DEV_SM_GPR_7
++#define LMM_LOCKOUT_MAGIC  0x0000000AU
++
+ /* Local types */
+ 
+ /* Local variables */
+@@ -56,6 +62,10 @@ static lmm_rst_rec_t s_lmBootReason[SM_NUM_LM];
+ static lmm_rst_rec_t s_lmShutdownReason[SM_NUM_LM];
+ static uint32_t s_cpuLm[SM_NUM_CPU];
+ 
++/* Debug: GPR7 as read on the last lockout check, inspect with GDB */
++static volatile uint32_t s_lmLockoutGpr;
++static volatile int32_t s_lmLockoutGprStatus;
++
+ /* Global variables */
+ 
+ const lmm_rst_rec_t g_swReason = DEV_SM_RST_REC_SW;
+@@ -82,6 +92,8 @@ static int32_t LM_ProcessStart(uint32_t lmId, uint32_t start, bool cpu);
+ static int32_t LM_ProcessStop(uint32_t lmId, uint32_t stop);
+ static int32_t LM_ClockStart(uint32_t lmId, uint32_t rsrc, uint32_t numArg,
+     const uint64_t *arg);
++static int32_t LM_LockoutCheck(uint32_t lmId, uint32_t targetLm);
++static void LM_LockoutHit(uint32_t targetLm, uint32_t value);
+ 
+ /*--------------------------------------------------------------------------*/
+ /* Init LMM system                                                          */
+@@ -600,6 +612,12 @@ int32_t LMM_SystemLmShutdown(uint32_t lmId, uint32_t agentId,
+         status = SM_ERR_NOT_FOUND;
+     }
+ 
++    /* Check reset lockout */
++    if (status == SM_ERR_SUCCESS)
++    {
++        status = LM_LockoutCheck(lmId, shutdownLm);
++    }
++
+     /* Check LM state */
+     if ((status == SM_ERR_SUCCESS)
+         && (s_lmState[shutdownLm] != LMM_STATE_LM_OFF))
+@@ -649,6 +667,12 @@ int32_t LMM_SystemLmReset(uint32_t lmId, uint32_t agentId, uint32_t resetLm,
+         status = SM_ERR_NOT_FOUND;
+     }
+ 
++    /* Check reset lockout */
++    if (status == SM_ERR_SUCCESS)
++    {
++        status = LM_LockoutCheck(lmId, resetLm);
++    }
++
+     if (status == SM_ERR_SUCCESS)
+     {
+         /* Partial init suported for this array */
+@@ -1373,3 +1397,49 @@ static int32_t LM_ClockStart(uint32_t lmId, uint32_t rsrc, uint32_t numArg,
+     return status;
+ }
+ 
++/*--------------------------------------------------------------------------*/
++/* Check the reset lockout of an LM                                         */
++/*                                                                          */
++/* Refuses a forced or graceful reset/shutdown of LMM_LOCKOUT_LM with       */
++/* SM_ERR_BUSY while GPR7 holds LMM_LOCKOUT_MAGIC. Requests from the SM     */
++/* itself (lmId 0: faults, watchdog, monitor) and from the LM itself are    */
++/* always allowed, so a hung PX4 still recovers.                            */
++/*                                                                          */
++/* For GDB: break on LM_LockoutHit, r0 = target LM, r1 = GPR7.              */
++/*--------------------------------------------------------------------------*/
++static int32_t __attribute__((noipa)) LM_LockoutCheck(uint32_t lmId,
++    uint32_t targetLm)
++{
++    int32_t status = SM_ERR_SUCCESS;
++
++    if ((targetLm == LMM_LOCKOUT_LM) && (lmId != 0U) && (lmId != targetLm))
++    {
++        uint32_t value = 0U;
++
++        s_lmLockoutGprStatus = SM_BBMGPRGET(LMM_LOCKOUT_GPR, &value);
++        s_lmLockoutGpr = value;
++
++        LM_LockoutHit(targetLm, value);
++
++        if ((s_lmLockoutGprStatus == SM_ERR_SUCCESS)
++            && (value == LMM_LOCKOUT_MAGIC))
++        {
++            printf("LM%u reset/shutdown from LM%u refused: locked out\n",
++                targetLm, lmId);
++            status = SM_ERR_BUSY;
++        }
++    }
++
++    /* Return status */
++    return status;
++}
++
++/*--------------------------------------------------------------------------*/
++/* Debug: breakpoint target for LM_LockoutCheck                             */
++/*--------------------------------------------------------------------------*/
++static void __attribute__((noipa)) LM_LockoutHit(uint32_t targetLm,
++    uint32_t value)
++{
++    /* Keep the call and its arguments at -O3 */
++    __asm volatile ("" : : "r" (targetLm), "r" (value) : "memory");
++}
