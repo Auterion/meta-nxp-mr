@@ -1,10 +1,16 @@
-Grant the M7 logical machine (LMM_1) full state-change rights (ALL instead
-of NOTIFY-only) and add TRDC access grants for the M7MIX bus and the
-0x90000000-0x914FFFFF M7 DDR window (MCUboot + primary + staging slots),
-needed for the M7 to run from DDR. The AP (Linux) is granted read-only
-access to the MCUboot and primary-slot regions, and read-write access to
-the staging slot only, so Linux can write firmware updates to staging
-without being able to touch MCUboot or the primary slot.
+Changes to the NavQ95B SM config needed to run the M7 from DDR and to let
+Linux control it:
+
+- M7 (LM1): extend the DDR window from 0x90000000-0x903FFFFF to
+  0x90000000-0x914FFFFF (MCUboot + primary + staging slots).
+- Linux (AP-NS agent): raise LMM_1 from NOTIFY to ALL, so Linux can boot,
+  reset and shut down the M7 logical machine.
+- Linux (LM2): add data access to the M7MIX range 0x20380000-0x2047FFFF.
+
+This does not protect the M7 DDR window from Linux. The existing LM2 rule
+"DDR EXEC 0x8E000000-0x87FFFFFFF" is unchanged and covers the whole
+window, so Linux can still write MCUboot, the primary slot and the
+staging slot.
 
 Upstream-Status: Inappropriate [board-specific configuration]
 
